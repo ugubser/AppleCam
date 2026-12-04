@@ -43,6 +43,7 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
     private var emptyReads = 0
     private var missingImages = 0
     private var rejectedFrames = 0
+    private var skippedFrames = 0
     private var lastDiagnosticTime: Double = 0
     private let log = Logger(subsystem: CameraContract.extensionBundleID, category: "transport")
 
@@ -124,7 +125,7 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
         gate = FrameGate(width: sink.configuration.width, height: sink.configuration.height)
         cadence = OutputCadence()
         consumedFrames = 0; sentFrames = 0; emptyReads = 0
-        missingImages = 0; rejectedFrames = 0; lastDiagnosticTime = 0
+        missingImages = 0; rejectedFrames = 0; skippedFrames = 0; lastDiagnosticTime = 0
         log.notice("Producer stream started")
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .nanoseconds(Int(1_000_000_000 / sink.configuration.fps)))
@@ -166,7 +167,7 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
         let diagnosticTime = CMClockGetTime(CMClockGetHostTimeClock()).seconds
         if diagnosticTime - lastDiagnosticTime >= 5 {
             lastDiagnosticTime = diagnosticTime
-            log.notice("Transport readers=\(self.readers) pending=\(self.consuming) producer=\(self.producer != nil) consumed=\(self.consumedFrames) sent=\(self.sentFrames) empty=\(self.emptyReads) missingImage=\(self.missingImages) rejected=\(self.rejectedFrames)")
+            log.notice("Transport readers=\(self.readers) pending=\(self.consuming) producer=\(self.producer != nil) consumed=\(self.consumedFrames) sent=\(self.sentFrames) empty=\(self.emptyReads) missingImage=\(self.missingImages) rejected=\(self.rejectedFrames) skipped=\(self.skippedFrames)")
         }
         guard !consuming, let producer, timer != nil else { return }
         consuming = true
@@ -203,7 +204,14 @@ final class CameraDevice: NSObject, CMIOExtensionDeviceSource {
                 guard self.readers > 0, self.cadence.shouldEmit(timestamp: buffer.presentationTimeStamp.seconds,
                     inputFPS: self.sink.configuration.fps, outputFPS: self.source.configuration.fps) else { return }
                 do {
-                    let converted = try self.converter.convert(buffer, to: self.source.configuration)
+                    guard let converted = try self.converter.convert(buffer, to: self.source.configuration) else {
+                        // The receiver still holds every output frame; skip this one instead of stopping.
+                        self.skippedFrames += 1
+                        if self.skippedFrames == 1 {
+                            self.log.notice("Skipped frame: the receiver still holds \(VideoOutputConverter.outputBufferLimit) output frames")
+                        }
+                        return
+                    }
                     self.source.stream.send(converted, discontinuity: flags, hostTimeInNanoseconds: nanos)
                     self.sentFrames += 1
                 } catch {
