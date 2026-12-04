@@ -20,7 +20,7 @@ final class VideoOutputConverterTests: XCTestCase {
     }
     func testConversionPreservesTimestampAndAspectRatioWithLetterboxing() throws {
         let original = try sample(), converter = try VideoOutputConverter()
-        let result = try converter.convert(original, to: .init(width: 40, height: 40, fps: 30))
+        let result = try XCTUnwrap(converter.convert(original, to: .init(width: 40, height: 40, fps: 30)))
         XCTAssertEqual(result.presentationTimeStamp, original.presentationTimeStamp)
         XCTAssertEqual(result.duration.seconds, 1 / 30, accuracy: 0.00000001)
         let buffer = try XCTUnwrap(result.imageBuffer)
@@ -36,7 +36,7 @@ final class VideoOutputConverterTests: XCTestCase {
     }
     func testMatchingDimensionsReuseBufferAndInvalidTargetFails() throws {
         let original = try sample(), converter = try VideoOutputConverter()
-        let result = try converter.convert(original, to: .init(width: 80, height: 40, fps: 60))
+        let result = try XCTUnwrap(converter.convert(original, to: .init(width: 80, height: 40, fps: 60)))
         XCTAssertTrue(result === original)
         XCTAssertThrowsError(try converter.convert(original, to: .init(width: 0)))
     }
@@ -45,9 +45,24 @@ final class VideoOutputConverterTests: XCTestCase {
 extension VideoOutputConverterTests {
     func testNegotiatedLowerRateUpdatesDurationWithoutCopyingPixelsOrTimestamp() throws {
         let original = try sample(), converter = try VideoOutputConverter()
-        let result = try converter.convert(original, to: .init(width: 80, height: 40, fps: 24))
+        let result = try XCTUnwrap(converter.convert(original, to: .init(width: 80, height: 40, fps: 24)))
         XCTAssertTrue(result.imageBuffer === original.imageBuffer)
         XCTAssertEqual(result.presentationTimeStamp, original.presentationTimeStamp)
         XCTAssertEqual(result.duration.seconds, 1 / 24, accuracy: 0.00000001)
+    }
+}
+
+extension VideoOutputConverterTests {
+    func testFullOutputPoolSkipsTheFrameAndRecoversOnceTheReceiverReleasesOne() throws {
+        let original = try sample(), converter = try VideoOutputConverter()
+        let target = CaptureConfiguration(width: 40, height: 40, fps: 30)
+        var held: [CMSampleBuffer] = []
+        for _ in 0..<VideoOutputConverter.outputBufferLimit {
+            held.append(try XCTUnwrap(converter.convert(original, to: target)))
+        }
+        XCTAssertNil(try converter.convert(original, to: target), "a full pool skips the frame instead of failing")
+        held.removeFirst()
+        let next = try XCTUnwrap(converter.convert(original, to: target))
+        XCTAssertEqual(CVPixelBufferGetWidth(try XCTUnwrap(next.imageBuffer)), 40)
     }
 }

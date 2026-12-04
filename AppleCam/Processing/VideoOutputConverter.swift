@@ -15,7 +15,11 @@ final class VideoOutputConverter {
         guard let device = MTLCreateSystemDefaultDevice() else { throw CameraError.message("Metal is unavailable for virtual-camera output.") }
         context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
     }
-    func convert(_ sample: CMSampleBuffer, to configuration: CaptureConfiguration) throws -> CMSampleBuffer {
+    /// Most output frames the receiver may hold at once.
+    static let outputBufferLimit = 5
+    /// Returns nil when the receiver still holds every output frame: that frame is skipped,
+    /// because a slow receiver releases its frames again. Other problems throw.
+    func convert(_ sample: CMSampleBuffer, to configuration: CaptureConfiguration) throws -> CMSampleBuffer? {
         guard configuration.isValid, let input = sample.imageBuffer else { throw CameraError.message("Invalid virtual-camera format or frame.") }
         if CVPixelBufferGetWidth(input) == configuration.width && CVPixelBufferGetHeight(input) == configuration.height {
             if sample.duration.isNumeric, sample.duration.seconds + 0.0000001 >= configuration.duration.seconds { return sample }
@@ -30,7 +34,9 @@ final class VideoOutputConverter {
         }
         guard let pool else { throw CameraError.message("Missing output pool.") }
         var output: CVPixelBuffer?
-        let allocation = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, [kCVPixelBufferPoolAllocationThresholdKey: 5] as CFDictionary, &output)
+        let allocation = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool,
+            [kCVPixelBufferPoolAllocationThresholdKey: Self.outputBufferLimit] as CFDictionary, &output)
+        if allocation == kCVReturnWouldExceedAllocationThreshold { return nil }
         guard allocation == kCVReturnSuccess, let output else { throw CameraError.operation("Allocate virtual-camera frame", allocation) }
         let image = CIImage(cvPixelBuffer: input)
         let bounds = CGRect(x: 0, y: 0, width: configuration.width, height: configuration.height)
